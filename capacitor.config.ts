@@ -15,13 +15,15 @@ const config: CapacitorConfig = {
   },
   plugins: {
     StatusBar: {
-      style: 'DARK',
-      backgroundColor: '#1E3A8A',
+      // LIGHT style = dark clock/icons on light #F4F7FC header background
+      style: 'LIGHT',
+      backgroundColor: '#F4F7FC',
+      overlaysWebView: false,
     },
     SplashScreen: {
-      launchShowDuration: 1000,
+      launchShowDuration: 300,
       launchAutoHide: true,
-      backgroundColor: '#1E3A8A',
+      backgroundColor: '#F4F7FC',
       androidScaleType: 'CENTER_CROP',
       showSpinner: false,
     },
