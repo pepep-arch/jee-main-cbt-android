@@ -73,10 +73,10 @@ if (fs.existsSync(stylesPath)) {
 <resources>
     <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
         <item name="colorPrimary">#1E3A8A</item>
-        <item name="colorPrimaryDark">#F4F7FC</item>
+        <item name="colorPrimaryDark">#F5F3EE</item>
         <item name="colorAccent">#2563EB</item>
-        <item name="android:windowBackground">#F4F7FC</item>
-        <item name="android:statusBarColor">#F4F7FC</item>
+        <item name="android:windowBackground">#F5F3EE</item>
+        <item name="android:statusBarColor">#F5F3EE</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:navigationBarColor">#FFFFFF</item>
         <item name="android:windowLightNavigationBar">true</item>
@@ -85,20 +85,21 @@ if (fs.existsSync(stylesPath)) {
     <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.Light.NoActionBar">
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
-        <item name="android:windowBackground">#F4F7FC</item>
-        <item name="android:background">#F4F7FC</item>
-        <item name="android:statusBarColor">#F4F7FC</item>
+        <item name="android:windowBackground">#F5F3EE</item>
+        <item name="android:background">#F5F3EE</item>
+        <item name="android:statusBarColor">#F5F3EE</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:navigationBarColor">#FFFFFF</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
-        <item name="android:windowBackground">#F4F7FC</item>
-        <item name="android:background">#F4F7FC</item>
-        <item name="windowSplashScreenBackground">#F4F7FC</item>
+        <item name="android:windowBackground">#F5F3EE</item>
+        <item name="android:background">#F5F3EE</item>
+        <item name="windowSplashScreenBackground">#F5F3EE</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_jee</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
-        <item name="android:statusBarColor">#F4F7FC</item>
+        <item name="android:statusBarColor">#F5F3EE</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:navigationBarColor">#FFFFFF</item>
         <item name="android:windowLightNavigationBar">true</item>
@@ -106,7 +107,7 @@ if (fs.existsSync(stylesPath)) {
 </resources>
 `;
   fs.writeFileSync(stylesPath, lightStylesXml, 'utf8');
-  console.log('Patched res/values/styles.xml with light splash & windowBackground (#F4F7FC).');
+  console.log('Patched res/values/styles.xml with warm-paper #F5F3EE splash and JEE icon.');
 } else {
   console.warn(`styles.xml not found at ${stylesPath}`);
 }
