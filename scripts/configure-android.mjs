@@ -47,7 +47,7 @@ public class MainActivity extends BridgeActivity {
         // so the top header logo never overlaps the Android clock or system icons
         View contentView = findViewById(android.R.id.content);
         if (contentView != null) {
-            contentView.setBackgroundColor(0xFFF4F7FC);
+            contentView.setBackgroundColor(0xFFF5F3EE);
             ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, windowInsets) -> {
                 Insets bars = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()

@@ -10,20 +10,20 @@ const config: CapacitorConfig = {
   },
   android: {
     allowMixedContent: false,
-    backgroundColor: '#F4F7FC',
+    backgroundColor: '#F5F3EE',
     webContentsDebuggingEnabled: false,
   },
   plugins: {
     StatusBar: {
-      // LIGHT style = dark clock/icons on light #F4F7FC header background
+      // LIGHT style = dark clock/icons on warm-paper #F5F3EE header background
       style: 'LIGHT',
-      backgroundColor: '#F4F7FC',
+      backgroundColor: '#F5F3EE',
       overlaysWebView: false,
     },
     SplashScreen: {
-      launchShowDuration: 300,
+      launchShowDuration: 250,
       launchAutoHide: true,
-      backgroundColor: '#F4F7FC',
+      backgroundColor: '#F5F3EE',
       androidScaleType: 'CENTER_CROP',
       showSpinner: false,
     },
