@@ -20,6 +20,8 @@ if (fs.existsSync(mainActivityPath)) {
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowManager;
+import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -57,6 +59,32 @@ public class MainActivity extends BridgeActivity {
             });
             ViewCompat.requestApplyInsets(contentView);
         }
+
+        // Handle Android hardware/gesture Back button properly across overlays, Chapter Window,
+        // Instructions, Review, and Exam screens before falling back to WebView history or minimizing.
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                if (webView == null) {
+                    moveTaskToBack(true);
+                    return;
+                }
+                webView.evaluateJavascript(
+                    "(function(){ return Boolean(window.__jeeCbtHandleBack && window.__jeeCbtHandleBack()); })()",
+                    value -> {
+                        if ("true".equals(value)) {
+                            return;
+                        }
+                        if (webView.canGoBack()) {
+                            webView.goBack();
+                        } else {
+                            moveTaskToBack(true);
+                        }
+                    }
+                );
+            }
+        });
     }
 }
 `;
