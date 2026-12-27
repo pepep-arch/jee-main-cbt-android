@@ -1,0 +1,14 @@
+node_modules/
+web-src/
+www/*
+!www/index.html
+android/
+dist/
+*.apk
+*.aab
+*.jks
+*.keystore
+.env
+.env.*
+!.env.example
+.DS_Store

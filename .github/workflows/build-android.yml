@@ -1,0 +1,74 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      web_branch:
+        description: Branch of pepep-arch/jee-main-cbt-pwa to bundle
+        required: false
+        default: main
+
+jobs:
+  build-debug-apk:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Android wrapper repo
+        uses: actions/checkout@v4
+
+      - name: Checkout JEE Main CBT web app
+        uses: actions/checkout@v4
+        with:
+          repository: pepep-arch/jee-main-cbt-pwa
+          ref: ${{ github.event.inputs.web_branch || 'main' }}
+          path: web-src
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build web app bundle
+        working-directory: web-src
+        run: |
+          npm install --no-audit --no-fund --legacy-peer-deps
+          npm run build
+
+      - name: Copy web bundle into www/
+        run: |
+          rm -rf www/*
+          cp -r web-src/dist/. www/
+
+      - name: Install Capacitor dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Generate and configure Android project
+        run: |
+          npx cap add android
+          node scripts/configure-android.mjs
+          npx cap sync android
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jee-main-cbt-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
