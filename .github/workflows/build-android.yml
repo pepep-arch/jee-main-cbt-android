@@ -68,8 +68,113 @@ jobs:
           python3 scripts/generate-android-icons.py
           npx cap sync android
 
+      - name: Configure APK version and signing block
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const gradlePath = "android/app/build.gradle";
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+
+            const runNumber = Number.parseInt(process.env.RUN_NUMBER || "1", 10);
+            const versionCode = Number.isFinite(runNumber) && runNumber >= 1 ? runNumber : 1;
+
+            const existingNameMatch = gradle.match(/\bversionName\s+"([^"]*)"/);
+            let versionName = existingNameMatch?.[1]?.trim() || "1.1.0";
+            try {
+              const webPkg = JSON.parse(fs.readFileSync("web-src/package.json", "utf8"));
+              const rawVer = typeof webPkg.version === "string" ? webPkg.version.trim() : "";
+              if (rawVer && /^[0-9A-Za-z._+-]+$/.test(rawVer)) {
+                versionName = rawVer;
+              }
+            } catch (err) {
+              console.log(`::warning::Could not read web-src/package.json version (${err.message}); using ${versionName}.`);
+            }
+
+            if (!/\bversionCode\s+\d+/.test(gradle)) {
+              throw new Error(`Could not find versionCode in ${gradlePath}`);
+            }
+            if (!/\bversionName\s+"[^"]*"/.test(gradle)) {
+              throw new Error(`Could not find versionName in ${gradlePath}`);
+            }
+
+            gradle = gradle
+              .replace(/\bversionCode\s+\d+/, `versionCode ${versionCode}`)
+              .replace(/\bversionName\s+"[^"]*"/, `versionName "${versionName}"`);
+
+            const signingMarker = "signingConfigs.persistent";
+            if (!gradle.includes(signingMarker)) {
+              const signingBlock = [
+                "",
+                "def persistentKeystorePath = System.getenv(\"ANDROID_KEYSTORE_PATH\")",
+                "if (persistentKeystorePath && new File(persistentKeystorePath).isFile()) {",
+                "    android {",
+                "        signingConfigs {",
+                "            persistent {",
+                "                storeFile file(persistentKeystorePath)",
+                "                storePassword System.getenv(\"ANDROID_KEYSTORE_PASSWORD\")",
+                "                keyAlias System.getenv(\"ANDROID_KEY_ALIAS\")",
+                "                keyPassword System.getenv(\"ANDROID_KEY_PASSWORD\")",
+                "            }",
+                "        }",
+                "        buildTypes {",
+                "            debug {",
+                "                signingConfig signingConfigs.persistent",
+                "            }",
+                "            release {",
+                "                signingConfig signingConfigs.persistent",
+                "            }",
+                "        }",
+                "    }",
+                "}",
+                "",
+              ].join("\n");
+              gradle += "\n" + signingBlock;
+            }
+
+            fs.writeFileSync(gradlePath, gradle, "utf8");
+            console.log(`Configured Android versionCode=${versionCode}, versionName=${versionName}`);
+          '
+
+      - name: Configure persistent Android signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          MISSING=()
+          [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] || MISSING+=("ANDROID_KEYSTORE_BASE64")
+          [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] || MISSING+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -n "${ANDROID_KEY_ALIAS:-}" ] || MISSING+=("ANDROID_KEY_ALIAS")
+          [ -n "${ANDROID_KEY_PASSWORD:-}" ] || MISSING+=("ANDROID_KEY_PASSWORD")
+
+          if [ "${#MISSING[@]}" -eq 0 ]; then
+            umask 077
+            KEYSTORE_PATH="${RUNNER_TEMP}/android-signing.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+            chmod 600 "$KEYSTORE_PATH"
+            test -s "$KEYSTORE_PATH"
+            {
+              echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_PATH}"
+              echo "SIGNING_CONFIGURED=true"
+            } >> "$GITHUB_ENV"
+            echo "Persistent Android signing keystore configured."
+          else
+            MISSING_LIST=$(printf '%s, ' "${MISSING[@]}")
+            MISSING_LIST="${MISSING_LIST%, }"
+            echo "::warning::Persistent Android signing secrets not configured (missing: ${MISSING_LIST}). Falling back to the ephemeral runner debug keystore; APKs signed with a different key cannot be installed as in-place updates."
+            echo "SIGNING_CONFIGURED=false" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Debug APK
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
@@ -90,3 +195,10 @@ jobs:
           TAG="latest"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "JEE Main CBT Latest APK" --notes "Automated Android APK build from pepep-arch/jee-main-cbt-pwa (install directly over your current app)."
           gh release upload "$TAG" jee-main-cbt-latest.apk --clobber
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_PATH:-}" ] && [ -f "${ANDROID_KEYSTORE_PATH}" ]; then
+            rm -f "${ANDROID_KEYSTORE_PATH}"
+          fi
