@@ -19,6 +19,9 @@ if (fs.existsSync(mainActivityPath)) {
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -29,6 +32,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.util.Base64InputStream;
 import android.view.View;
@@ -37,6 +41,9 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -56,6 +63,19 @@ import java.util.regex.Pattern;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
+    private static final String APP_ROOT_FOLDER = "jee cbt";
+    private static final String SUBFOLDER_BACKUP = "backup";
+    private static final String SUBFOLDER_EXPORTS_TEST_RESULTS = "exports/test results";
+    private static final String SUBFOLDER_EXPORTS_OTHERS = "exports/others";
+
+    private static final String CHANNEL_BACKUP = "jee_cbt_backup";
+    private static final String CHANNEL_UPDATES = "jee_cbt_updates";
+    private static final String CHANNEL_REMINDERS = "jee_cbt_reminders";
+    private static final String CHANNEL_ALERTS = "jee_cbt_alerts";
+
+    private static final int REQ_STORAGE_PERMISSION = 4101;
+    private static final int REQ_NOTIFICATION_PERMISSION = 4102;
+
     private static final Pattern CONTENT_DISP_FILENAME_STAR = Pattern.compile(
         "(?i)(?:^|;)\\\\s*filename\\\\*\\\\s*=\\\\s*[^']*'[^']*'\\"?([^;\\"\\\\r\\\\n]+)\\"?"
     );
@@ -116,6 +136,12 @@ public class MainActivity extends BridgeActivity {
         // Keep the screen awake during 3-hour mock exams
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
+        // Ensure notification channels exist on Android 8+
+        createNotificationChannels();
+
+        // Pre-create Internal storage/jee cbt/{backup,exports/test results,exports/others} if permitted
+        ensureJeeCbtFoldersQuietly();
+
         // Ensure crisp dark status/nav bar icons over the light app surface
         WindowInsetsControllerCompat controller =
             WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
@@ -173,7 +199,9 @@ public class MainActivity extends BridgeActivity {
         WebView webView = getBridge() != null ? getBridge().getWebView() : null;
         if (webView != null) {
             AndroidDownloaderBridge downloader = new AndroidDownloaderBridge();
+            AndroidNotificationsBridge notifications = new AndroidNotificationsBridge();
             webView.addJavascriptInterface(downloader, "JeeCbtAndroidDownloader");
+            webView.addJavascriptInterface(notifications, "JeeCbtAndroidNotifications");
             webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
                 if (url == null || url.isEmpty()) {
                     return;
@@ -204,11 +232,12 @@ public class MainActivity extends BridgeActivity {
                         final String defaultName = "jee-cbt-download" + extensionForMime(resolvedMime);
                         final String fileName = parseContentDispositionFilename(contentDisposition, defaultName);
                         new Thread(() -> {
+                            String subfolder = inferSubfolderForFilename(fileName, resolvedMime);
                             if (encodedAsBase64) {
-                                downloader.saveBase64File(fileName, resolvedMime, rawBody);
+                                downloader.saveBase64FileToFolder(fileName, resolvedMime, rawBody, subfolder, false);
                             } else {
                                 byte[] decoded = decodePercentEncodedToBytes(rawBody);
-                                downloader.saveBytes(fileName, resolvedMime, decoded);
+                                downloader.saveBytesToFolder(fileName, resolvedMime, decoded, subfolder, false);
                             }
                         }, "jee-cbt-data-download").start();
                     }
@@ -289,6 +318,159 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         });
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        ensureJeeCbtFoldersQuietly();
+        notifyWebPermissionsChanged();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_STORAGE_PERMISSION) {
+            ensureJeeCbtFoldersQuietly();
+            notifyWebPermissionsChanged();
+        } else if (requestCode == REQ_NOTIFICATION_PERMISSION) {
+            notifyWebPermissionsChanged();
+        }
+    }
+
+    private void notifyWebPermissionsChanged() {
+        WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+        if (webView == null) return;
+        webView.post(() -> webView.evaluateJavascript(
+            "window.dispatchEvent(new Event('jee-cbt-native-permissions-changed'));",
+            null
+        ));
+    }
+
+    private void createNotificationChannels() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm == null) return;
+
+        NotificationChannel backup = new NotificationChannel(
+            CHANNEL_BACKUP,
+            "Backups & Storage",
+            NotificationManager.IMPORTANCE_LOW
+        );
+        backup.setDescription("Daily local backup status and storage access notices.");
+
+        NotificationChannel updates = new NotificationChannel(
+            CHANNEL_UPDATES,
+            "App & PYQ Updates",
+            NotificationManager.IMPORTANCE_DEFAULT
+        );
+        updates.setDescription("New official PYQ papers, developer announcements, and APK updates.");
+
+        NotificationChannel reminders = new NotificationChannel(
+            CHANNEL_REMINDERS,
+            "Study Reminders",
+            NotificationManager.IMPORTANCE_DEFAULT
+        );
+        reminders.setDescription("Mistake Notebook revision reminders.");
+
+        NotificationChannel alerts = new NotificationChannel(
+            CHANNEL_ALERTS,
+            "Important Alerts",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        alerts.setDescription("Critical exam save or sync alerts.");
+
+        nm.createNotificationChannel(backup);
+        nm.createNotificationChannel(updates);
+        nm.createNotificationChannel(reminders);
+        nm.createNotificationChannel(alerts);
+    }
+
+    private boolean isAllFilesAccessGranted() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    @SuppressWarnings("deprecation")
+    private File getAppRootDir() {
+        return new File(Environment.getExternalStorageDirectory(), APP_ROOT_FOLDER);
+    }
+
+    private void ensureJeeCbtFoldersQuietly() {
+        if (!isAllFilesAccessGranted()) return;
+        try {
+            File root = getAppRootDir();
+            String[] folders = new String[]{
+                SUBFOLDER_BACKUP,
+                SUBFOLDER_EXPORTS_TEST_RESULTS,
+                SUBFOLDER_EXPORTS_OTHERS
+            };
+            for (String rel : folders) {
+                File dir = new File(root, rel);
+                if (!dir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+                }
+            }
+        } catch (Throwable ignored) {
+            // Non-fatal during startup
+        }
+    }
+
+    private boolean isNotificationPermissionGranted() {
+        NotificationManagerCompat nmc = NotificationManagerCompat.from(this);
+        if (!nmc.areNotificationsEnabled()) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private static String normalizeSubfolder(String raw) {
+        if (raw == null) return SUBFOLDER_EXPORTS_OTHERS;
+        String cleaned = raw.trim().replace('\\\\', '/').toLowerCase(Locale.ROOT);
+        while (cleaned.startsWith("/")) cleaned = cleaned.substring(1);
+        while (cleaned.endsWith("/")) cleaned = cleaned.substring(0, cleaned.length() - 1);
+        if (cleaned.equals(SUBFOLDER_BACKUP)) return SUBFOLDER_BACKUP;
+        if (cleaned.equals(SUBFOLDER_EXPORTS_TEST_RESULTS)) return SUBFOLDER_EXPORTS_TEST_RESULTS;
+        if (cleaned.equals(SUBFOLDER_EXPORTS_OTHERS)) return SUBFOLDER_EXPORTS_OTHERS;
+        return SUBFOLDER_EXPORTS_OTHERS;
+    }
+
+    private static String inferSubfolderForFilename(String fileName, String mimeType) {
+        String lowerName = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
+        String lowerMime = normalizeMimeType(mimeType).toLowerCase(Locale.ROOT);
+        if (
+            lowerName.startsWith("result_") ||
+            lowerName.startsWith("jee_scorecard_") ||
+            lowerName.startsWith("unsavedattempt_") ||
+            lowerMime.contains("pdf") ||
+            lowerName.endsWith(".pdf")
+        ) {
+            return SUBFOLDER_EXPORTS_TEST_RESULTS;
+        }
+        return SUBFOLDER_EXPORTS_OTHERS;
+    }
+
+    private static String sanitizeChannelId(String raw) {
+        if (CHANNEL_BACKUP.equals(raw)) return CHANNEL_BACKUP;
+        if (CHANNEL_UPDATES.equals(raw)) return CHANNEL_UPDATES;
+        if (CHANNEL_REMINDERS.equals(raw)) return CHANNEL_REMINDERS;
+        if (CHANNEL_ALERTS.equals(raw)) return CHANNEL_ALERTS;
+        return CHANNEL_UPDATES;
     }
 
     private String sanitizeFileName(String raw) {
@@ -393,16 +575,130 @@ public class MainActivity extends BridgeActivity {
     }
 
     private class AndroidDownloaderBridge {
+        @JavascriptInterface
+        public boolean hasAllFilesAccess() {
+            return isAllFilesAccessGranted();
+        }
+
+        @JavascriptInterface
+        public void requestAllFilesAccess() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                        intent.setData(Uri.parse("package:" + getPackageName()));
+                        startActivity(intent);
+                    } catch (Throwable ignored) {
+                        try {
+                            Intent fallback = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                            startActivity(fallback);
+                        } catch (Throwable e) {
+                            Toast.makeText(
+                                MainActivity.this,
+                                "Open Settings → Apps → JEE Main CBT → Permissions to grant storage access.",
+                                Toast.LENGTH_LONG
+                            ).show();
+                        }
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    ActivityCompat.requestPermissions(
+                        MainActivity.this,
+                        new String[]{
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                            Manifest.permission.READ_EXTERNAL_STORAGE
+                        },
+                        REQ_STORAGE_PERMISSION
+                    );
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getStoragePaths() {
+            return "Internal storage/" + APP_ROOT_FOLDER;
+        }
+
         @SuppressWarnings("deprecation")
-        private String writeStreamToDownloads(String safeName, String mimeType, StreamWriter writer) {
+        private String writeStreamToFolder(
+            String safeName,
+            String mimeType,
+            String rawSubfolder,
+            boolean overwrite,
+            StreamWriter writer
+        ) {
+            String subfolder = normalizeSubfolder(rawSubfolder);
+            String displayFolder = "Internal storage/" + APP_ROOT_FOLDER + "/" + subfolder;
             try {
-                String savedLocation;
+                if (isAllFilesAccessGranted()) {
+                    File targetDir = new File(getAppRootDir(), subfolder);
+                    if (!targetDir.exists() && !targetDir.mkdirs()) {
+                        throw new Exception("Could not create folder: " + displayFolder);
+                    }
+                    File outFile = new File(targetDir, safeName);
+                    if (overwrite) {
+                        File tmpFile = new File(targetDir, safeName + ".tmp");
+                        try (FileOutputStream fos = new FileOutputStream(tmpFile, false)) {
+                            writer.writeTo(fos);
+                            fos.flush();
+                        } catch (Throwable writeErr) {
+                            //noinspection ResultOfMethodCallIgnored
+                            tmpFile.delete();
+                            throw writeErr;
+                        }
+                        if (!tmpFile.renameTo(outFile)) {
+                            if (outFile.exists() && !outFile.delete()) {
+                                //noinspection ResultOfMethodCallIgnored
+                                tmpFile.delete();
+                                throw new Exception("Could not replace existing backup file.");
+                            }
+                            if (!tmpFile.renameTo(outFile)) {
+                                //noinspection ResultOfMethodCallIgnored
+                                tmpFile.delete();
+                                throw new Exception("Could not finalize backup file.");
+                            }
+                        }
+                    } else {
+                        try (FileOutputStream fos = new FileOutputStream(outFile, false)) {
+                            writer.writeTo(fos);
+                            fos.flush();
+                        } catch (Throwable writeErr) {
+                            //noinspection ResultOfMethodCallIgnored
+                            outFile.delete();
+                            throw writeErr;
+                        }
+                    }
+                    MediaScannerConnection.scanFile(
+                        MainActivity.this,
+                        new String[]{outFile.getAbsolutePath()},
+                        new String[]{mimeType},
+                        null
+                    );
+                    if (!overwrite) {
+                        runOnUiThread(() ->
+                            Toast.makeText(
+                                MainActivity.this,
+                                "Saved " + safeName + " to " + displayFolder,
+                                Toast.LENGTH_LONG
+                            ).show()
+                        );
+                    }
+                    return "ok:" + displayFolder + "/" + safeName;
+                }
+
+                // Missing All Files Access permission
+                if (overwrite) {
+                    return "needs_permission:Grant All files access to save daily backups to " + displayFolder;
+                }
+
+                // Graceful fallback for manual exports when permission isn't granted yet
+                String fallbackLocation;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ContentResolver resolver = getContentResolver();
+                    String relativePath = Environment.DIRECTORY_DOWNLOADS + "/" + APP_ROOT_FOLDER + "/" + subfolder;
                     ContentValues values = new ContentValues();
                     values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
                     values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
-                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, relativePath);
                     values.put(MediaStore.Downloads.IS_PENDING, 1);
 
                     Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
@@ -422,70 +718,59 @@ public class MainActivity extends BridgeActivity {
                     ContentValues done = new ContentValues();
                     done.put(MediaStore.Downloads.IS_PENDING, 0);
                     resolver.update(uri, done, null, null);
-                    savedLocation = "Downloads";
+                    fallbackLocation = "Downloads/" + APP_ROOT_FOLDER + "/" + subfolder;
                 } else {
-                    boolean hasWritePerm = ContextCompat.checkSelfPermission(
-                        MainActivity.this,
-                        Manifest.permission.WRITE_EXTERNAL_STORAGE
-                    ) == PackageManager.PERMISSION_GRANTED;
-                    File dir = hasWritePerm
-                        ? Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                        : getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-                    savedLocation = hasWritePerm ? "Downloads" : "app files";
+                    File dir = getExternalFilesDir(APP_ROOT_FOLDER + "/" + subfolder);
                     if (dir == null) {
-                        dir = getFilesDir();
-                        savedLocation = "app files";
+                        dir = new File(getFilesDir(), APP_ROOT_FOLDER + "/" + subfolder);
                     }
                     if (!dir.exists() && !dir.mkdirs()) {
-                        dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-                        if (dir == null) {
-                            dir = getFilesDir();
-                        }
-                        dir.mkdirs();
-                        savedLocation = "app files";
+                        throw new Exception("Could not create fallback folder.");
                     }
                     File outFile = new File(dir, safeName);
-                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    try (FileOutputStream fos = new FileOutputStream(outFile, false)) {
                         writer.writeTo(fos);
                         fos.flush();
                     } catch (Throwable writeErr) {
+                        //noinspection ResultOfMethodCallIgnored
                         outFile.delete();
                         throw writeErr;
                     }
-                    if ("Downloads".equals(savedLocation)) {
-                        MediaScannerConnection.scanFile(
-                            MainActivity.this,
-                            new String[]{outFile.getAbsolutePath()},
-                            new String[]{mimeType},
-                            null
-                        );
-                    }
+                    fallbackLocation = "app files/" + APP_ROOT_FOLDER + "/" + subfolder;
                 }
 
-                final String locationLabel = savedLocation;
+                final String locLabel = fallbackLocation;
                 runOnUiThread(() ->
-                    Toast.makeText(MainActivity.this, "Saved " + safeName + " to " + locationLabel, Toast.LENGTH_LONG).show()
+                    Toast.makeText(
+                        MainActivity.this,
+                        "Saved " + safeName + " to " + locLabel + " (grant Storage Access in Profile for Internal storage/jee cbt)",
+                        Toast.LENGTH_LONG
+                    ).show()
                 );
-                return "ok:" + safeName;
+                return "ok:" + locLabel + "/" + safeName;
             } catch (OutOfMemoryError oom) {
                 String msg = "File is too large to save on this device.";
-                runOnUiThread(() ->
-                    Toast.makeText(MainActivity.this, "Download failed: " + msg, Toast.LENGTH_LONG).show()
-                );
+                if (!overwrite) {
+                    runOnUiThread(() ->
+                        Toast.makeText(MainActivity.this, "Save failed: " + msg, Toast.LENGTH_LONG).show()
+                    );
+                }
                 return "error:" + msg;
             } catch (Throwable e) {
-                String msg = e.getMessage() != null ? e.getMessage() : "Download failed";
-                runOnUiThread(() ->
-                    Toast.makeText(MainActivity.this, "Download failed: " + msg, Toast.LENGTH_LONG).show()
-                );
+                String msg = e.getMessage() != null ? e.getMessage() : "File save failed";
+                if (!overwrite) {
+                    runOnUiThread(() ->
+                        Toast.makeText(MainActivity.this, "Save failed: " + msg, Toast.LENGTH_LONG).show()
+                    );
+                }
                 return "error:" + msg;
             }
         }
 
-        String saveBytes(String rawFilename, String rawMimeType, byte[] data) {
+        String saveBytesToFolder(String rawFilename, String rawMimeType, byte[] data, String rawSubfolder, boolean overwrite) {
             String safeName = sanitizeFileName(rawFilename);
             String mimeType = normalizeMimeType(rawMimeType);
-            return writeStreamToDownloads(safeName, mimeType, out -> {
+            return writeStreamToFolder(safeName, mimeType, rawSubfolder, overwrite, out -> {
                 if (data != null && data.length > 0) {
                     out.write(data);
                 }
@@ -494,6 +779,18 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public String saveBase64File(String rawFilename, String rawMimeType, String base64Data) {
+            String subfolder = inferSubfolderForFilename(rawFilename, rawMimeType);
+            return saveBase64FileToFolder(rawFilename, rawMimeType, base64Data, subfolder, false);
+        }
+
+        @JavascriptInterface
+        public String saveBase64FileToFolder(
+            String rawFilename,
+            String rawMimeType,
+            String base64Data,
+            String rawSubfolder,
+            boolean overwrite
+        ) {
             String safeName = sanitizeFileName(rawFilename);
             String mimeType = normalizeMimeType(rawMimeType);
             final String source = base64Data == null ? "" : base64Data;
@@ -509,7 +806,7 @@ public class MainActivity extends BridgeActivity {
             }
             final int dataStart = start;
             final int dataEnd = end;
-            return writeStreamToDownloads(safeName, mimeType, out -> {
+            return writeStreamToFolder(safeName, mimeType, rawSubfolder, overwrite, out -> {
                 if (dataStart >= dataEnd) {
                     return;
                 }
@@ -558,15 +855,143 @@ public class MainActivity extends BridgeActivity {
             });
         }
     }
+
+    private class AndroidNotificationsBridge {
+        @JavascriptInterface
+        public boolean hasNotificationPermission() {
+            return isNotificationPermissionGranted();
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    if (ContextCompat.checkSelfPermission(
+                        MainActivity.this,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) != PackageManager.PERMISSION_GRANTED) {
+                        ActivityCompat.requestPermissions(
+                            MainActivity.this,
+                            new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                            REQ_NOTIFICATION_PERMISSION
+                        );
+                        return;
+                    }
+                }
+                if (!NotificationManagerCompat.from(MainActivity.this).areNotificationsEnabled()) {
+                    openNotificationSettings();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openNotificationSettings() {
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent();
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        intent.setAction(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                        intent.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                    } else {
+                        intent.setAction(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                        intent.setData(Uri.parse("package:" + getPackageName()));
+                    }
+                    startActivity(intent);
+                } catch (Throwable e) {
+                    Toast.makeText(MainActivity.this, "Open Settings → Apps → JEE Main CBT → Notifications.", Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean showNotification(int id, String rawChannelId, String rawTitle, String rawBody) {
+            if (!isNotificationPermissionGranted()) {
+                return false;
+            }
+            String channelId = sanitizeChannelId(rawChannelId);
+            String title = rawTitle == null || rawTitle.trim().isEmpty() ? "JEE Main CBT" : rawTitle.trim();
+            String body = rawBody == null ? "" : rawBody.trim();
+            try {
+                Intent launchIntent = new Intent(MainActivity.this, MainActivity.class);
+                launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+                }
+                PendingIntent pendingIntent = PendingIntent.getActivity(
+                    MainActivity.this,
+                    id,
+                    launchIntent,
+                    pendingFlags
+                );
+                int priority = CHANNEL_ALERTS.equals(channelId)
+                    ? NotificationCompat.PRIORITY_HIGH
+                    : CHANNEL_BACKUP.equals(channelId)
+                        ? NotificationCompat.PRIORITY_LOW
+                        : NotificationCompat.PRIORITY_DEFAULT;
+
+                NotificationCompat.Builder builder = new NotificationCompat.Builder(MainActivity.this, channelId)
+                    .setSmallIcon(getApplicationInfo().icon)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                    .setPriority(priority)
+                    .setAutoCancel(true)
+                    .setContentIntent(pendingIntent);
+
+                NotificationManagerCompat.from(MainActivity.this).notify(id, builder.build());
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+    }
 }
 `;
   fs.writeFileSync(mainActivityPath, newMainActivity, 'utf8');
-  console.log('Patched MainActivity.java with FLAG_KEEP_SCREEN_ON, WindowInsets (incl. IME), Back handler, and native downloader.');
+  console.log('Patched MainActivity.java with FLAG_KEEP_SCREEN_ON, WindowInsets (incl. IME), Back handler, Internal storage/jee cbt bridge, and notification bridge.');
 } else {
   console.warn(`MainActivity.java not found at ${mainActivityPath}`);
 }
 
-// 2. Patch res/values/styles.xml: light windowBackground + status/nav bar colors (fixes BUG-2 black flash)
+// 2. Patch AndroidManifest.xml: add storage & notification permissions + requestLegacyExternalStorage
+const manifestPath = path.join('android', 'app', 'src', 'main', 'AndroidManifest.xml');
+if (fs.existsSync(manifestPath)) {
+  let manifest = fs.readFileSync(manifestPath, 'utf8');
+
+  const permissionsToEnsure = [
+    '<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />',
+    '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
+    '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
+    '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+  ];
+
+  const missingPerms = permissionsToEnsure.filter((line) => {
+    const match = line.match(/android:name="([^"]+)"/);
+    return match && !manifest.includes(match[1]);
+  });
+
+  if (missingPerms.length > 0) {
+    manifest = manifest.replace(
+      /<application\b/,
+      `${missingPerms.map((p) => `    ${p}`).join('\n')}\n\n    <application`
+    );
+  }
+
+  if (!manifest.includes('android:requestLegacyExternalStorage')) {
+    manifest = manifest.replace(
+      /<application\b/,
+      '<application\n        android:requestLegacyExternalStorage="true"'
+    );
+  }
+
+  fs.writeFileSync(manifestPath, manifest, 'utf8');
+  console.log('Patched AndroidManifest.xml with MANAGE_EXTERNAL_STORAGE, legacy storage permissions, and POST_NOTIFICATIONS.');
+} else {
+  console.warn(`AndroidManifest.xml not found at ${manifestPath}`);
+}
+
+// 3. Patch res/values/styles.xml: light windowBackground + status/nav bar colors (fixes BUG-2 black flash)
 const stylesPath = path.join('android', 'app', 'src', 'main', 'res', 'values', 'styles.xml');
 if (fs.existsSync(stylesPath)) {
   const lightStylesXml = `<?xml version="1.0" encoding="utf-8"?>
