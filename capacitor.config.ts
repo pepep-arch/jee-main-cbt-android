@@ -15,10 +15,12 @@ const config: CapacitorConfig = {
   },
   plugins: {
     StatusBar: {
-      // LIGHT style = dark clock/icons on warm-paper #F5F3EE header background
+      // overlaysWebView: true prevents StatusBar from fighting Android edge-to-edge / sticky
+      // immersive fullscreen configured in MainActivity (bars stay hidden and reveal transiently
+      // on edge swipe). LIGHT style = dark icons when swiped open over light surfaces.
       style: 'LIGHT',
-      backgroundColor: '#F5F3EE',
-      overlaysWebView: false,
+      backgroundColor: '#00000000',
+      overlaysWebView: true,
     },
     SplashScreen: {
       launchShowDuration: 250,

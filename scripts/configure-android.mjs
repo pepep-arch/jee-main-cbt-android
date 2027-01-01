@@ -26,6 +26,8 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Color;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -142,31 +144,33 @@ public class MainActivity extends BridgeActivity {
         // Pre-create Internal storage/jee cbt/{backup,exports/test results,exports/others} if permitted
         ensureJeeCbtFoldersQuietly();
 
-        // Ensure crisp dark status/nav bar icons over the light app surface
-        WindowInsetsControllerCompat controller =
-            WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        if (controller != null) {
-            controller.setAppearanceLightStatusBars(true);
-            controller.setAppearanceLightNavigationBars(true);
+        // Enable edge-to-edge layout into display cutouts with sticky immersive transient system bars
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams layoutParams = getWindow().getAttributes();
+            layoutParams.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(layoutParams);
         }
+        applyTransparentSystemBars();
+        applyImmersiveSystemBars();
 
-        // Apply system bar, display cutout, and IME (soft keyboard) insets natively
-        // while subtracting any offset already applied by the window (e.g. StatusBar.overlaysWebView: false
-        // or adjustResize on pre-API 35) to avoid double padding.
+        // Keep content clear of display cutouts and the IME (soft keyboard) without adding
+        // permanent padding for hidden status/navigation bars (or shifting when transiently swiped).
+        // Subtract any offset already applied by the window (e.g. adjustResize on pre-API 35)
+        // to avoid double padding.
         View contentView = findViewById(android.R.id.content);
         if (contentView != null) {
-            contentView.setBackgroundColor(0xFFF5F3EE);
+            contentView.setBackgroundColor(isSystemNightMode() ? 0xFF0F172A : 0xFFF5F3EE);
             final View decorView = getWindow().getDecorView();
             ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, windowInsets) -> {
-                Insets bars = windowInsets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
-                );
+                Insets cutout = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout());
                 Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
 
-                int targetLeft = bars.left;
-                int targetTop = bars.top;
-                int targetRight = bars.right;
-                int targetBottom = Math.max(bars.bottom, ime.bottom);
+                int targetLeft = cutout.left;
+                int targetTop = cutout.top;
+                int targetRight = cutout.right;
+                int targetBottom = Math.max(cutout.bottom, ime.bottom);
 
                 if (v.isLaidOut() && decorView.isLaidOut() && v.getHeight() > 0 && decorView.getHeight() > 0) {
                     int[] contentLoc = new int[2];
@@ -183,11 +187,6 @@ public class MainActivity extends BridgeActivity {
                     targetTop = Math.max(0, targetTop - alreadyTop);
                     targetRight = Math.max(0, targetRight - alreadyRight);
                     targetBottom = Math.max(0, targetBottom - alreadyBottom);
-                } else if (Build.VERSION.SDK_INT < 35) {
-                    // On API <= 34, wait for first layout before applying top padding so
-                    // StatusBar.overlaysWebView: false cannot cause a double top inset flash.
-                    targetTop = 0;
-                    v.post(() -> ViewCompat.requestApplyInsets(v));
                 }
 
                 v.setPadding(targetLeft, targetTop, targetRight, targetBottom);
@@ -323,8 +322,46 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        applyImmersiveSystemBars();
         ensureJeeCbtFoldersQuietly();
         notifyWebPermissionsChanged();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyImmersiveSystemBars();
+        }
+    }
+
+    private boolean isSystemNightMode() {
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyTransparentSystemBars() {
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            getWindow().setStatusBarContrastEnforced(false);
+            getWindow().setNavigationBarContrastEnforced(false);
+        }
+    }
+
+    private void applyImmersiveSystemBars() {
+        WindowInsetsControllerCompat controller =
+            WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        if (controller != null) {
+            boolean isNightMode = isSystemNightMode();
+            controller.setAppearanceLightStatusBars(!isNightMode);
+            controller.setAppearanceLightNavigationBars(!isNightMode);
+            controller.setSystemBarsBehavior(
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            );
+            controller.hide(WindowInsetsCompat.Type.systemBars());
+        }
     }
 
     @Override
@@ -949,7 +986,7 @@ public class MainActivity extends BridgeActivity {
 }
 `;
   fs.writeFileSync(mainActivityPath, newMainActivity, 'utf8');
-  console.log('Patched MainActivity.java with FLAG_KEEP_SCREEN_ON, WindowInsets (incl. IME), Back handler, Internal storage/jee cbt bridge, and notification bridge.');
+  console.log('Patched MainActivity.java with FLAG_KEEP_SCREEN_ON, sticky immersive fullscreen bars, cutout+IME WindowInsets, Back handler, Internal storage/jee cbt bridge, and notification bridge.');
 } else {
   console.warn(`MainActivity.java not found at ${mainActivityPath}`);
 }
@@ -991,7 +1028,7 @@ if (fs.existsSync(manifestPath)) {
   console.warn(`AndroidManifest.xml not found at ${manifestPath}`);
 }
 
-// 3. Patch res/values/styles.xml: light windowBackground + status/nav bar colors (fixes BUG-2 black flash)
+// 3. Patch res/values/styles.xml: warm-paper windowBackground + transparent system bars for sticky immersive mode
 const stylesPath = path.join('android', 'app', 'src', 'main', 'res', 'values', 'styles.xml');
 if (fs.existsSync(stylesPath)) {
   const lightStylesXml = `<?xml version="1.0" encoding="utf-8"?>
@@ -1001,9 +1038,9 @@ if (fs.existsSync(stylesPath)) {
         <item name="colorPrimaryDark">#F5F3EE</item>
         <item name="colorAccent">#2563EB</item>
         <item name="android:windowBackground">#F5F3EE</item>
-        <item name="android:statusBarColor">#F5F3EE</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
 
@@ -1012,9 +1049,9 @@ if (fs.existsSync(stylesPath)) {
         <item name="windowNoTitle">true</item>
         <item name="android:windowBackground">#F5F3EE</item>
         <item name="android:background">#F5F3EE</item>
-        <item name="android:statusBarColor">#F5F3EE</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
 
@@ -1024,15 +1061,15 @@ if (fs.existsSync(stylesPath)) {
         <item name="windowSplashScreenBackground">#F5F3EE</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_jee</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
-        <item name="android:statusBarColor">#F5F3EE</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>
 `;
   fs.writeFileSync(stylesPath, lightStylesXml, 'utf8');
-  console.log('Patched res/values/styles.xml with warm-paper #F5F3EE splash and JEE icon.');
+  console.log('Patched res/values/styles.xml with warm-paper #F5F3EE splash, transparent system bars, and JEE icon.');
 } else {
   console.warn(`styles.xml not found at ${stylesPath}`);
 }

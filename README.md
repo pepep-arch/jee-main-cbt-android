@@ -8,15 +8,23 @@ This repo automatically pulls the latest web build from `pepep-arch/jee-main-cbt
 
 - **100% bundled offline reliability:** All JS, CSS, KaTeX math fonts, and PYQ JSON papers are packaged right inside the APK, so fresh installs work offline immediately.
 - **Screen stays awake during exams:** `MainActivity` enables `FLAG_KEEP_SCREEN_ON` so the display won't dim or lock mid-test.
-- **Native app chrome:** Styled Android status bar and splash screen (`#1E3A8A`) via `@capacitor/status-bar` and `@capacitor/splash-screen`.
+- **Native fullscreen exam chrome:** Sticky immersive fullscreen hides the status and navigation bars on phones and tablets (swipe from the top or bottom edge to reveal them temporarily), paired with a warm-paper splash screen (`#F5F3EE`).
 - **Easy APK sharing & Play Store readiness:** Share the `.apk` directly or sign an `.aab` bundle for Google Play.
 - **Decoupled from the web repo:** Keep developing normally in `jee-main-cbt-pwa`; trigger a build here whenever you want a fresh APK.
+
+## Fullscreen & System Bars
+
+- On phones and tablets, `MainActivity` enables edge-to-edge layout with `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES` and sticky immersive transient system bars (`BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`).
+- The status and navigation bars stay hidden during normal use and automatically re-hide after switching apps, pulling down the notification shade, or dismissing dialogs — matching fullscreen video players. Swipe from the top or bottom edge to peek at them temporarily.
+- Display cutouts and the soft keyboard (`IME`) still apply safe padding so controls never sit under camera notches or the keyboard.
 
 ## Get an installable APK (no local setup)
 
 1. Open the **Actions** tab of this repository.
-2. Click **Build Android APK** → **Run workflow** (it also runs automatically on every push to `main`).
-3. When the job finishes, download the **`jee-main-cbt-debug-apk`** artifact, unzip it, and install `app-debug.apk` on your Android phone.
+2. Click **Build Android APK** (`build-android.yml`) → **Run workflow** (it also runs automatically on every push to `main`).
+3. When the job finishes, download the **`jee-main-cbt-debug-apk`** artifact, unzip it, and install `app-debug.apk` on your Android phone or tablet.
+
+> **Important:** Rebuilding the APK via the **Build Android APK** GitHub Actions workflow is required for installed apps to receive the latest `jee-main-cbt-pwa` fixes (including removal of the old blocking Maintenance Mode server gate) as well as the sticky immersive fullscreen bar changes.
 
 ## Local development (with Android Studio)
 
